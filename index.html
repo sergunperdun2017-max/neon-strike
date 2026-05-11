@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Strike - Smooth Universe</title>
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js" type="module"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js" type="module"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js" type="module"></script>
+    <style>
+        :root {
+            --blue: #00f2ff;
+            --pink: #ff007f;
+            --green: #39ff14;
+            --orange: #ffaa00;
+            --purple: #bc13fe;
+        }
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            background: #050510; overflow: hidden;
+            font-family: 'Segoe UI', sans-serif; color: #fff;
+            user-select: none;
+        }
+        #game-wrapper {
+            position: relative; width: 100vw; height: 100vh;
+        }
+        canvas { display: block; filter: drop-shadow(0 0 5px rgba(0,242,255,0.2)); }
+
+        .ui-panel {
+            position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(10, 10, 25, 0.9);
+            backdrop-filter: blur(10px);
+            padding: 25px; border: 2px solid var(--blue);
+            border-radius: 20px; text-align: center;
+            z-index: 100; width: 85%; max-width: 350px;
+            box-shadow: 0 0 30px rgba(0, 242, 255, 0.3);
+        }
+        .hud {
+            position: absolute; top: 15px; left: 15px; right: 15px;
+            display: flex; justify-content: space-between; align-items: flex-start;
+            pointer-events: none; z-index: 10; font-weight: bold;
+        }
+        .hud-stats { display: flex; flex-direction: column; gap: 5px; font-size: 16px; text-shadow: 0 0 10px #000; }
+        
+        .btn {
+            background: rgba(0, 242, 255, 0.1); border: 1px solid var(--blue);
+            color: var(--blue); padding: 12px; margin: 8px 0;
+            width: 100%; cursor: pointer; border-radius: 12px;
+            text-transform: uppercase; transition: 0.3s;
+            pointer-events: all; font-weight: bold;
+        }
+        .btn:hover { background: rgba(0, 242, 255, 0.2); box-shadow: 0 0 15px var(--blue); }
+        .btn:active { transform: scale(0.95); }
+        .exit-btn {
+            background: rgba(255, 0, 127, 0.1); border: 1px solid var(--pink);
+            color: var(--pink); width: auto; padding: 6px 15px; font-size: 12px;
+        }
+
+        #joystick-zone {
+            position: absolute; bottom: 50px; left: 50px;
+            width: 120px; height: 120px; background: rgba(255,255,255,0.05);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 50%; display: none; touch-action: none;
+        }
+        #joystick-handle {
+            position: absolute; top: 40px; left: 40px;
+            width: 40px; height: 40px; background: var(--blue);
+            border-radius: 50%; box-shadow: 0 0 20px var(--blue);
+        }
+        .shop-item {
+            display: flex; justify-content: space-between; align-items: center;
+            background: rgba(255,255,255,0.05); padding: 10px;
+            margin: 8px 0; border-radius: 10px; border-left: 3px solid var(--blue);
+        }
+        .status-msg { font-size: 11px; opacity: 0.7; margin-top: 15px; }
+    </style>
+</head>
+<body>
+
+<div id="game-wrapper">
+    <div class="hud">
+        <div class="hud-stats">
+            <div style="color: var(--blue)">СЧЕТ: <span id="score-val">0</span></div>
+            <div style="color: var(--green)">ЭНЕРГИЯ: <span id="energy-val">0</span></div>
+        </div>
+        <button id="ingame-menu-btn" class="btn exit-btn" style="display:none;" onclick="exitToMenu()">МЕНЮ</button>
+    </div>
+
+    <!-- Главное Меню -->
+    <div id="menu" class="ui-panel">
+        <h1 style="color: var(--blue); margin: 0 0 10px 0; font-size: 28px; letter-spacing: 2px;">NEON STRIKE</h1>
+        <div id="shop-content">Синхронизация...</div>
+        <button id="start-btn" class="btn" style="border-color: var(--green); color: var(--green); margin-top: 15px;" onclick="start()" disabled>ВЗЛЕТ</button>
+        <div id="cloud-status" class="status-msg">Подключение к серверу...</div>
+    </div>
+
+    <!-- Конец игры -->
+    <div id="game-over" class="ui-panel" style="display: none;">
+        <h2 style="color: var(--pink); letter-spacing: 1px;">СИСТЕМЫ ОТКАЗАЛИ</h2>
+        <p id="final-score" style="font-size: 18px;"></p>
+        <button class="btn" onclick="start()">ПЕРЕЗАГРУЗКА</button>
+        <button class="btn exit-btn" style="width:100%" onclick="exitToMenu()">В ГАНГАР</button>
+    </div>
+
+    <div id="joystick-zone"><div id="joystick-handle"></div></div>
+    <canvas id="c"></canvas>
+</div>
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, getDoc, setDoc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const firebaseConfig = JSON.parse(__firebase_config);
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'neon-strike-deluxe';
+
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    
+    // Экономика
+    const BASE_COSTS = { hp: 5, dmg: 7, spd: 10 };
+    const MAX_COST = 1000;
+
+    // Типы объектов
+    const TYPES = [
+        { label: 'S', size: 16, hp: 3, energy: 1, speed: 4.5, score: 10 },
+        { label: 'M', size: 32, hp: 8, energy: 3, speed: 3.2, score: 35 },
+        { label: 'L', size: 58, hp: 20, energy: 10, speed: 2.2, score: 120 },
+        { label: 'G', size: 95, hp: 55, energy: 25, speed: 1.2, score: 600 }
+    ];
+
+    let user = null, energy = 0, upg = { hp: 1, dmg: 1, spd: 1 };
+    let active = false, score = 0, shake = 0, player, entities, bullets, eBullets, particles, stars;
+    let keys = {}, joy = { active: false, x: 0, y: 0, sx: 0, sy: 0 };
+
+    function getCost(type) {
+        return Math.min(BASE_COSTS[type] * Math.pow(2, upg[type] - 1), MAX_COST);
+    }
+
+    const initAuth = async () => {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+            await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+            await signInAnonymously(auth);
+        }
+    };
+
+    onAuthStateChanged(auth, async (u) => {
+        user = u;
+        if (user) {
+            document.getElementById('cloud-status').innerText = `Пилот: ${user.uid.substring(0,6)}`;
+            await loadData();
+            document.getElementById('start-btn').disabled = false;
+            renderShop();
+        }
+    });
+
+    const loadData = async () => {
+        if (!user) return;
+        const ref = doc(db, 'artifacts', appId, 'users', user.uid, 'save', 'game');
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+            const d = snap.data();
+            energy = d.energy || 0;
+            upg = d.upgrades || { hp: 1, dmg: 1, spd: 1 };
+        } else {
+            await setDoc(ref, { energy: 0, upgrades: { hp: 1, dmg: 1, spd: 1 } });
+        }
+    };
+
+    const saveData = async () => {
+        if (!user) return;
+        await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'save', 'game'), { energy, upgrades: upg }, { merge: true });
+    };
+
+    function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    window.onkeydown = e => keys[e.code] = true;
+    window.onkeyup = e => keys[e.code] = false;
+
+    window.ontouchstart = e => {
+        if (!active) return;
+        const t = e.touches[0];
+        if (t.clientX < canvas.width / 2) {
+            document.getElementById('joystick-zone').style.display = 'block';
+            joy.active = true; joy.sx = t.clientX; joy.sy = t.clientY;
+        }
+    };
+    window.ontouchmove = e => {
+        if (!joy.active) return;
+        const t = e.touches[0];
+        const dx = t.clientX - joy.sx, dy = t.clientY - joy.sy;
+        const d = Math.min(40, Math.hypot(dx, dy));
+        const a = Math.atan2(dy, dx);
+        joy.x = Math.cos(a) * (d / 40); joy.y = Math.sin(a) * (d / 40);
+        document.getElementById('joystick-handle').style.transform = `translate(${Math.cos(a)*d}px, ${Math.sin(a)*d}px)`;
+    };
+    window.ontouchend = () => {
+        joy.active = false; joy.x = 0; joy.y = 0;
+        document.getElementById('joystick-handle').style.transform = 'translate(0,0)';
+    };
+
+    window.buy = async (t) => {
+        const c = getCost(t);
+        if (energy >= c) { energy -= c; upg[t]++; renderShop(); await saveData(); }
+    };
+
+    window.exitToMenu = () => {
+        active = false;
+        document.getElementById('menu').style.display = 'block';
+        document.getElementById('game-over').style.display = 'none';
+        document.getElementById('ingame-menu-btn').style.display = 'none';
+        document.getElementById('joystick-zone').style.display = 'none';
+        renderShop(); saveData();
+    };
+
+    window.start = () => {
+        document.getElementById('menu').style.display = 'none';
+        document.getElementById('game-over').style.display = 'none';
+        document.getElementById('ingame-menu-btn').style.display = 'block';
+        score = 0; entities = []; bullets = []; eBullets = []; particles = [];
+        stars = Array.from({length: 80}, () => ({x: Math.random()*canvas.width, y: Math.random()*canvas.height, s: Math.random()*2.5+0.5, op: Math.random()}));
+        player = {
+            x: canvas.width/2, y: canvas.height*0.8,
+            vx: 0, vy: 0, // Векторная скорость для плавности
+            hp: 100 + upg.hp*25, max: 100 + upg.hp*25,
+            fT: 0, d: upg.dmg, 
+            s: 2.2 + upg.spd*0.2, // Базовая скорость уменьшена в 2 раза
+            fric: 0.92, // Трение (инерция)
+            acc: 0.15, // Ускорение
+            tilt: 0 // Угол наклона
+        };
+        active = true;
+    };
+
+    function spawn() {
+        const r = Math.random();
+        let idx = 0;
+        if (r < 0.04) idx = 3; else if (r < 0.15) idx = 2; else if (r < 0.4) idx = 1;
+        const cfg = TYPES[idx];
+        const isAst = Math.random() > 0.45;
+        entities.push({
+            x: Math.random() * (canvas.width - 60) + 30, y: -cfg.size*2,
+            ...cfg, type: isAst ? 'asteroid' : 'enemy',
+            rot: Math.random()*Math.PI*2, rotS: (Math.random()-0.5)*0.04,
+            points: isAst ? genAst(cfg.size) : null,
+            seed: Math.random() * 1000 
+        });
+    }
+
+    function genAst(s) {
+        const p = []; const steps = 10;
+        for(let i=0; i<steps; i++) {
+            const a = (i/steps)*Math.PI*2;
+            const r = s * (0.85 + Math.random()*0.3);
+            p.push({x: Math.cos(a)*r, y: Math.sin(a)*r});
+        }
+        return p;
+    }
+
+    function renderShop() {
+        const hC = getCost('hp'), dC = getCost('dmg'), sC = getCost('spd');
+        document.getElementById('shop-content').innerHTML = `
+            <div style="color: var(--green); margin-bottom: 15px; font-weight:bold; font-size:18px;">Бюджет: ${energy} ⚡</div>
+            <div class="shop-item"><span>Корпус (Lvl ${upg.hp})</span><button class="btn" style="width:75px; margin:0; font-size:12px" onclick="buy('hp')">${hC >= MAX_COST ? 'MAX' : hC}</button></div>
+            <div class="shop-item"><span>Орудия (Lvl ${upg.dmg})</span><button class="btn" style="width:75px; margin:0; font-size:12px" onclick="buy('dmg')">${dC >= MAX_COST ? 'MAX' : dC}</button></div>
+            <div class="shop-item"><span>Двигатель (Lvl ${upg.spd})</span><button class="btn" style="width:75px; margin:0; font-size:12px" onclick="buy('spd')">${sC >= MAX_COST ? 'MAX' : sC}</button></div>
+        `;
+    }
+
+    function part(x, y, color, n=10, s=1) {
+        for(let i=0; i<n; i++) {
+            particles.push({x, y, vx: (Math.random()-0.5)*12*s, vy: (Math.random()-0.5)*12*s, l: 1, c: color, r: Math.random()*3+1});
+        }
+    }
+
+    function drawPlayer(p) {
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        
+        // Наклон корабля при повороте
+        p.tilt = p.vx * 0.05;
+        ctx.rotate(p.tilt);
+        
+        // Двигатели (пламя)
+        const fl = (Math.sin(Date.now()/50)*5);
+        ctx.fillStyle = varC('--blue');
+        // Эффект реактивного следа (маленькие искры)
+        if (Math.abs(p.vx) > 0.1 || Math.abs(p.vy) > 0.1) {
+            if (Math.random() > 0.5) {
+                particles.push({
+                    x: p.x + (Math.random()-0.5)*10, 
+                    y: p.y + 15, 
+                    vx: 0, vy: 2, l: 0.5, c: varC('--blue'), r: 1
+                });
+            }
+        }
+        
+        ctx.beginPath(); ctx.ellipse(-8, 15, 4, 10+fl, 0, 0, Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(8, 15, 4, 10+fl, 0, 0, Math.PI*2); ctx.fill();
+
+        // Корпус
+        ctx.shadowBlur = 15; ctx.shadowColor = varC('--blue');
+        ctx.fillStyle = '#111';
+        ctx.strokeStyle = varC('--blue');
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, -20);
+        ctx.lineTo(-18, 15); ctx.lineTo(-8, 10); ctx.lineTo(8, 10); ctx.lineTo(18, 15);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+
+        // Кабина
+        ctx.fillStyle = 'rgba(0, 242, 255, 0.5)';
+        ctx.beginPath(); ctx.arc(0, 0, 5, 0, Math.PI*2); ctx.fill();
+        
+        // Пушки
+        ctx.fillStyle = '#444';
+        ctx.fillRect(-16, 0, 4, 10);
+        ctx.fillRect(12, 0, 4, 10);
+        ctx.restore();
+    }
+
+    function drawAsteroid(e) {
+        ctx.save();
+        ctx.translate(e.x, e.y);
+        ctx.rotate(e.rot);
+        const grad = ctx.createRadialGradient(-e.size/3, -e.size/3, 0, 0, 0, e.size);
+        grad.addColorStop(0, '#666'); grad.addColorStop(1, '#222');
+        ctx.fillStyle = grad; ctx.strokeStyle = '#444'; ctx.lineWidth = 2;
+        ctx.beginPath();
+        e.points.forEach((p, i) => i===0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.beginPath(); ctx.arc(e.size/3, e.size/4, e.size/5, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.arc(-e.size/4, 0, e.size/6, 0, 7); ctx.fill();
+        ctx.restore();
+    }
+
+    function drawEnemy(e) {
+        ctx.save();
+        ctx.translate(e.x, e.y);
+        ctx.rotate(Math.PI);
+        const col = e.label === 'G' ? varC('--orange') : (e.label === 'L' ? varC('--purple') : varC('--pink'));
+        ctx.fillStyle = col; ctx.beginPath(); ctx.arc(0, 10, e.size/3, 0, 7); ctx.fill();
+        ctx.fillStyle = '#151515'; ctx.strokeStyle = col; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(0, -e.size); ctx.lineTo(-e.size, e.size/2); ctx.lineTo(0, e.size/4); ctx.lineTo(e.size, e.size/2);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        if (e.label === 'G' || e.label === 'L') { ctx.fillStyle = '#fff'; ctx.fillRect(-5, -e.size-5, 10, 5); }
+        ctx.restore();
+    }
+
+    function loop() {
+        ctx.fillStyle = '#050510';
+        ctx.fillRect(0,0, canvas.width, canvas.height);
+
+        stars?.forEach(s => {
+            s.y += s.s; if (s.y > canvas.height) s.y = 0;
+            ctx.globalAlpha = 0.5 + Math.sin(Date.now()/500 + s.op)*0.5;
+            ctx.fillStyle = '#fff'; ctx.fillRect(s.x, s.y, s.s, s.s);
+        });
+        ctx.globalAlpha = 1;
+
+        if (!active) { requestAnimationFrame(loop); return; }
+
+        // ПЛАВНОЕ УПРАВЛЕНИЕ (Physics Based)
+        let tx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+        let ty = (keys.KeyS || keys.ArrowDown ? 1 : 0) - (keys.KeyW || keys.ArrowUp ? 1 : 0);
+        tx += joy.x; ty += joy.y;
+
+        // Применяем ускорение к скорости
+        player.vx += tx * player.acc;
+        player.vy += ty * player.acc;
+
+        // Ограничиваем максимальную скорость
+        const currentSpeed = Math.hypot(player.vx, player.vy);
+        if (currentSpeed > player.s) {
+            const ratio = player.s / currentSpeed;
+            player.vx *= ratio;
+            player.vy *= ratio;
+        }
+
+        // Применяем трение
+        player.vx *= player.fric;
+        player.vy *= player.fric;
+
+        // Двигаем позицию
+        player.x += player.vx;
+        player.y += player.vy;
+
+        // Границы экрана с отскоком
+        if (player.x < 25) { player.x = 25; player.vx *= -0.5; }
+        if (player.x > canvas.width-25) { player.x = canvas.width-25; player.vx *= -0.5; }
+        if (player.y < 25) { player.y = 25; player.vy *= -0.5; }
+        if (player.y > canvas.height-25) { player.y = canvas.height-25; player.vy *= -0.5; }
+
+        player.fT++;
+        if (player.fT > 10) {
+            bullets.push({x: player.x-14, y: player.y}, {x: player.x+14, y: player.y});
+            player.fT = 0;
+        }
+
+        bullets.forEach((b, i) => {
+            b.y -= 15; if (b.y < -20) bullets.splice(i, 1);
+            ctx.shadowBlur = 10; ctx.shadowColor = varC('--blue');
+            ctx.fillStyle = '#fff'; ctx.fillRect(b.x-2, b.y, 4, 12);
+        });
+        ctx.shadowBlur = 0;
+
+        if (Math.random() < 0.035) spawn();
+
+        entities.forEach((e, i) => {
+            e.y += e.speed; e.rot += e.rotS;
+            if (e.type === 'asteroid') drawAsteroid(e); else drawEnemy(e);
+            if (e.type === 'enemy' && (e.label === 'G' || e.label === 'L') && Math.random() < 0.025) eBullets.push({x: e.x, y: e.y + 20});
+
+            bullets.forEach((b, bi) => {
+                if (Math.hypot(e.x-b.x, e.y-b.y) < e.size + 5) {
+                    e.hp -= player.d; bullets.splice(bi, 1);
+                    part(b.x, b.y, '#fff', 4, 0.5);
+                    if (e.hp <= 0) {
+                        energy += e.energy; score += e.score;
+                        const c = e.type === 'asteroid' ? '#888' : (e.label === 'G' ? varC('--orange') : varC('--pink'));
+                        part(e.x, e.y, c, 20 + e.size/4, e.size/25);
+                        entities.splice(i, 1);
+                    }
+                }
+            });
+
+            if (Math.hypot(e.x-player.x, e.y-player.y) < e.size + 15) {
+                player.hp -= e.size; shake = e.size/3; entities.splice(i, 1);
+                part(player.x, player.y, '#ff4444', 15);
+            }
+            if (e.y > canvas.height + 150) entities.splice(i, 1);
+        });
+
+        eBullets.forEach((eb, i) => {
+            eb.y += 8; 
+            ctx.fillStyle = varC('--pink'); ctx.beginPath(); ctx.arc(eb.x, eb.y, 5, 0, 7); ctx.fill();
+            if (Math.hypot(eb.x-player.x, eb.y-player.y) < 22) { player.hp -= 20; shake = 12; eBullets.splice(i, 1); }
+            if (eb.y > canvas.height) eBullets.splice(i, 1);
+        });
+
+        particles.forEach((p, i) => {
+            p.x += p.vx; p.y += p.vy; p.l -= 0.025;
+            ctx.globalAlpha = p.l; ctx.fillStyle = p.c; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill();
+            if (p.l <= 0) particles.splice(i, 1);
+        });
+        ctx.globalAlpha = 1;
+
+        if (shake > 0) { ctx.save(); ctx.translate((Math.random()-0.5)*shake, (Math.random()-0.5)*shake); drawPlayer(player); ctx.restore(); shake *= 0.9; }
+        else { drawPlayer(player); }
+
+        document.getElementById('score-val').innerText = score;
+        document.getElementById('energy-val').innerText = energy;
+
+        if (player.hp <= 0) { 
+            active = false; 
+            document.getElementById('game-over').style.display = 'block'; 
+            document.getElementById('final-score').innerText = `Твой рекорд: ${score}`;
+            document.getElementById('ingame-menu-btn').style.display = 'none';
+            saveData(); 
+        }
+        requestAnimationFrame(loop);
+    }
+
+    function varC(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+    initAuth();
+    loop();
+</script>
+</body>
+</html>
